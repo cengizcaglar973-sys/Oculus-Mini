@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-ANIKOLYE Telefon Uygulamasi Yerel Sunucusu
+Oculus Mini Telefon Uygulamasi Yerel Sunucusu
 - Gercek kamera taramasi (3 saniyede bir otomatik + manuel)
 - 128-boyutlu yuz tanima eslestirme (Oklid mesafesi + guven esigi)
 - 3 Seviyeli Hibrit Yapay Zeka Yonlendiricisi (Seviye 1 / Seviye 2 / Seviye 3 Multimodal Gemini)
@@ -847,7 +847,7 @@ def run(port=8765):
     init_db()
     host = os.environ.get("OCULUS_HOST", "127.0.0.1")
     server = ThreadingHTTPServer((host, port), AnikolyeHandler)
-    print(f"Oculus Mini (ANIKOLYE) Yerel Sunucusu calisiyor: http://{host}:{port}")
+    print(f"Oculus Mini Yerel Sunucusu calisiyor: http://{host}:{port}")
     server.serve_forever()
 
 
