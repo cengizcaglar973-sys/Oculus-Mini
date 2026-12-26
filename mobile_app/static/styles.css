@@ -365,3 +365,7 @@ input[type="text"], input[type="password"], select {
   .app-shell { width: 100%; max-width: 500px; }
   .content { padding: 12px 12px 86px; }
 }
+
+/* APK download link */
+.apk-download { display: inline-flex; align-items: center; justify-content: center; text-decoration: none; font-size: 12px; font-weight: 800; min-width: 54px; color: var(--accent); }
+@media (max-width: 480px) { .apk-download { min-width: 44px; padding: 0 8px; } }
