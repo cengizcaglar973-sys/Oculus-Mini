@@ -12,7 +12,9 @@ import math
 import os
 import re
 import sqlite3
+import threading
 import urllib.error
+import urllib.parse
 import urllib.request
 from datetime import datetime
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
@@ -21,6 +23,10 @@ from urllib.parse import urlparse
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 STATIC_DIR = os.path.join(BASE_DIR, "static")
 DB_PATH = os.path.join(BASE_DIR, "anikolye.db")
+
+STATE_LOCK = threading.Lock()
+FACE_CACHE_LOCK = threading.Lock()
+FACE_CACHE = {"loaded": False, "items": []}
 
 # Canli kamera & cihaz durumu (tarayicidan gercek verilerle guncellenir)
 LIVE_STATE = {
@@ -37,12 +43,89 @@ LIVE_STATE = {
 LAST_SAVED_AT = {}
 SAVE_COOLDOWN_SEC = 15
 FACE_DISTANCE_THRESHOLD = 0.52
+MIN_OBJECT_CONFIDENCE = 0.31
+MAX_BODY_BYTES = 5 * 1024 * 1024
+
+ALLOWED_SETTING_KEYS = {
+    "allow_phone_ai",
+    "offline_mode",
+    "large_text",
+    "high_contrast",
+    "auto_tts",
+    "auto_scan",
+    "background_mode",
+    "handsfree_listen",
+    "gemini_api_key",
+    "esp32_cam_url",
+}
+
+OBJECT_KB = {
+    "telefon": "Telefon, arama yapmak ve mesajlasmak icin kullanilir. Oculus Mini uygulamaniz da telefonunuzda calisiyor.",
+    "bardak": "Bardak, su veya sicak icecek icmek icin kullanilir. Icinde sicak sivi olabilecegine dikkat edin.",
+    "sise": "Sise, su veya icecek saklamak icin kullanilir.",
+    "kitap": "Kitap, okuma amacli basili materyaldir.",
+    "saat": "Saat, gunun zamanini gosterir.",
+    "makas": "Makas kesici bir alettir. Tutarken ve birakirken keskin ucuna dikkat edin.",
+    "bicak": "Bicak kesici mutfak aletidir. Lutfen sap kismindan dikkatlice tutun.",
+    "sandalye": "Sandalye oturmak icin kullanilir.",
+    "masa": "Masa esya koymak veya calismak icin kullanilan duz yuzeydir.",
+    "kumanda": "Kumanda, televizyon veya klimayi uzaktan kontrol etmek icin kullanilir.",
+    "dizustu bilgisayar": "Dizustu bilgisayar, internete girmek ve calismak icin kullanilir.",
+    "anahtar": "Anahtar, kapi veya kilit acmak icin kullanilir.",
+    "kilit / anahtar": "Kilit veya anahtar guvenlik amacli kullanilir.",
+    "gozluk": "Gozluk, gormeyi netlestirmek veya gunesten korunmak icin kullanilir.",
+    "cuzdan": "Cuzdan, kimlik, kart ve para tasimak icin kullanilir.",
+    "ilac kutusu": "Ilac kutusu saglik urunudur. Kullanmadan once ilac saatini veya yakinlariniza danismayi unutmayin.",
+    "kalem": "Kalem yazi yazmak icin kullanilir.",
+    "kulaklik": "Kulaklik, sesli yanitlari veya muzigi gizli dinlemek icin kullanilir.",
+    "fincan / bardak": "Fincan, cay veya kahve gibi sicak icecekler icindir. Sicakligina dikkat edin.",
+    "su sisesi": "Su sisesi icme suyu tasimak icin kullanilir.",
+    "tabak": "Tabak yemek servisi icin kullanilir.",
+    "lamba": "Lamba ortami aydinlatmak icin kullanilir.",
+    "masa lambasi": "Masa lambasi calisma alanini aydinlatir.",
+    "yastik": "Yastik dinlenme ve uyku icin kullanilir.",
+    "ayakkabi": "Ayakkabi disari cikarken giyilir.",
+    "kisi": "Karsinizda bir insan bulunuyor.",
+}
 
 
 def get_db():
-    conn = sqlite3.connect(DB_PATH)
+    conn = sqlite3.connect(DB_PATH, timeout=10.0)
     conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA journal_mode=WAL")
     return conn
+
+
+def invalidate_face_cache():
+    with FACE_CACHE_LOCK:
+        FACE_CACHE["loaded"] = False
+        FACE_CACHE["items"] = []
+
+
+def get_cached_people(conn):
+    with FACE_CACHE_LOCK:
+        if FACE_CACHE["loaded"]:
+            return list(FACE_CACHE["items"])
+    rows = conn.execute(
+        "SELECT id, name, relation, embedding_json FROM person_memory WHERE consent_given = 1 AND embedding_json IS NOT NULL"
+    ).fetchall()
+    items = []
+    for p in rows:
+        try:
+            emb = json.loads(p["embedding_json"])
+            if isinstance(emb, list) and len(emb) >= 64:
+                items.append({
+                    "id": p["id"],
+                    "name": p["name"],
+                    "relation": p["relation"] or "Tanidik kisi",
+                    "embedding": emb,
+                })
+        except Exception:
+            continue
+    with FACE_CACHE_LOCK:
+        FACE_CACHE["items"] = items
+        FACE_CACHE["loaded"] = True
+    return list(items)
 
 
 def init_db():
@@ -129,22 +212,17 @@ def euclidean_distance(a, b) -> float:
 
 
 def match_faces(face_descriptors, conn):
-    """128 boyutlu yuz vektorlerini izinli kisi kayitlariyla eslestirir."""
-    people = conn.execute(
-        "SELECT id, name, relation, embedding_json FROM person_memory WHERE consent_given = 1 AND embedding_json IS NOT NULL"
-    ).fetchall()
+    """128 boyutlu yuz vektorlerini onbelleklenmis izinli kisi kayitlariyla eslestirir."""
+    people = get_cached_people(conn)
 
     results = []
     for desc in face_descriptors:
-        if not desc or len(desc) < 64:
+        if not desc or not isinstance(desc, list) or len(desc) < 64:
             continue
         best_person = None
         best_dist = 999.0
         for p in people:
-            try:
-                emb = json.loads(p["embedding_json"])
-            except Exception:
-                continue
+            emb = p["embedding"]
             if len(emb) != len(desc):
                 continue
             dist = euclidean_distance(desc, emb)
@@ -158,7 +236,7 @@ def match_faces(face_descriptors, conn):
                 "matched": True,
                 "person_id": best_person["id"],
                 "name": best_person["name"],
-                "relation": best_person["relation"] or "Tanidik kisi",
+                "relation": best_person["relation"],
                 "distance": round(best_dist, 4),
                 "confidence": round(conf, 2),
             })
@@ -174,11 +252,11 @@ def match_faces(face_descriptors, conn):
 
 def call_gemini_multimodal(api_key: str, question: str, image_b64: str = None, context_text: str = "") -> str:
     """Seviye 3: Gercek goruntu + soru ile Gemini REST API cagrisi."""
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={api_key}"
+    url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent"
     parts = [
         {
             "text": (
-                "Sen ANIKOLYE adli gorme engelli ve Alzheimer bireylere yardimci olan giyilebilir akilli kolye asistanisin. "
+                "Sen Oculus Mini adli gorme engelli ve Alzheimer bireylere yardimci olan giyilebilir akilli kolye asistanisin. "
                 "Kisa, net, saygili ve dogal Turkce konus. Emin olmadigin seyleri uydurma. "
                 f"Mevcut yerel baglam: {context_text}\nKullanici sorusu: {question}"
             )
@@ -194,7 +272,12 @@ def call_gemini_multimodal(api_key: str, question: str, image_b64: str = None, c
         })
 
     payload = json.dumps({"contents": [{"parts": parts}]}).encode("utf-8")
-    req = urllib.request.Request(url, data=payload, headers={"Content-Type": "application/json"}, method="POST")
+    req = urllib.request.Request(
+        url,
+        data=payload,
+        headers={"Content-Type": "application/json", "x-goog-api-key": api_key},
+        method="POST",
+    )
     with urllib.request.urlopen(req, timeout=18) as resp:
         data = json.loads(resp.read().decode("utf-8"))
         cands = data.get("candidates", [])
@@ -266,7 +349,7 @@ def route_question(question: str, phone_ai_approved: bool = False, image_b64: st
 
     if any(w in q for w in ["baglanti", "kamera acik mi", "tariyor musun"]):
         conn.close()
-        cam = "acik ve her 3 saniyede bir otomatik tariyor" if LIVE_STATE["camera_active"] else "su an kapali"
+        cam = "acik ve her 0,5 saniyede bir otomatik tariyor" if LIVE_STATE["camera_active"] else "su an kapali"
         return {
             "level": 1,
             "level_name": "Seviye 1 - Hazir Cevap",
@@ -420,49 +503,22 @@ def route_question(question: str, phone_ai_approved: bool = False, image_b64: st
         }
 
     # --- YEREL AKILLI BILGI & YARDIM MOTORU (API ANAHTARSIZ CALISIR) ---
-    object_kb = {
-        "telefon": "Telefon, arama yapmak ve mesajlasmak icin kullanilir. Anikolye uygulamaniz da telefonunuzda calisiyor.",
-        "bardak": "Bardak, su veya sicak icecek icmek icin kullanilir. Icinde sicak sivi olabilecegine dikkat edin.",
-        "sise": "Sise, su veya icecek saklamak icin kullanilir.",
-        "kitap": "Kitap, okuma amacli basili materyaldir.",
-        "saat": "Saat, gunun zamanini gosterir.",
-        "makas": "Makas kesici bir alettir. Tutarken ve birakirken keskin ucuna dikkat edin.",
-        "bicak": "Bicak kesici mutfak aletidir. Lutfen sap kismindan dikkatlice tutun.",
-        "sandalye": "Sandalye oturmak icin kullanilir.",
-        "masa": "Masa esya koymak veya calismak icin kullanilan duz yuzeydir.",
-        "kumanda": "Kumanda, televizyon veya klimayi uzaktan kontrol etmek icin kullanilir.",
-        "dizustu bilgisayar": "Dizustu bilgisayar, internete girmek ve calismak icin kullanilir.",
-        "anahtar": "Anahtar, kapi veya kilit acmak icin kullanilir.",
-        "kilit / anahtar": "Kilit veya anahtar guvenlik amacli kullanilir.",
-        "gozluk": "Gozluk, gormeyi netlestirmek veya gunesten korunmak icin kullanilir.",
-        "cuzdan": "Cuzdan, kimlik, kart ve para tasimak icin kullanilir.",
-        "ilac kutusu": "Ilac kutusu saglik urunudur. Kullanmadan once ilac saatini veya yakinlariniza danismayi unutmayin.",
-        "kalem": "Kalem yazi yazmak icin kullanilir.",
-        "kulaklik": "Kulaklik, sesli yanitlari veya muzigi gizli dinlemek icin kullanilir.",
-        "fincan / bardak": "Fincan, cay veya kahve gibi sicak icecekler icindir. Sicakligina dikkat edin.",
-        "su sisesi": "Su sisesi icme suyu tasimak icin kullanilir.",
-        "tabak": "Tabak yemek servisi icin kullanilir.",
-        "lamba": "Lamba ortami aydinlatmak icin kullanilir.",
-        "masa lambasi": "Masa lambasi calisma alanini aydinlatir.",
-        "yastik": "Yastik dinlenme ve uyku icin kullanilir.",
-        "ayakkabi": "Ayakkabi disari cikarken giyilir.",
-        "kisi": "Karsinizda bir insan bulunuyor.",
-    }
-
     if any(w in q for w in ["ne ise yarar", "nedir", "bu ne", "ne is yapar"]):
         target = None
-        for k in object_kb:
+        for k in OBJECT_KB:
             if normalize_tr(k) in q:
                 target = k
                 break
-        if not target and LIVE_STATE["latest_objects"]:
-            target = LIVE_STATE["latest_objects"][0]["label"]
-        if target and target in object_kb:
+        with STATE_LOCK:
+            latest_objs = list(LIVE_STATE["latest_objects"])
+        if not target and latest_objs:
+            target = latest_objs[0]["label"]
+        if target and target in OBJECT_KB:
             conn.close()
             return {
                 "level": 2,
                 "level_name": "Seviye 2 - Yerel Akilli Asistan",
-                "answer": object_kb[target],
+                "answer": OBJECT_KB[target],
                 "source": "Yerel nesne bilgi tabani",
                 "needs_permission": False,
             }
@@ -514,27 +570,28 @@ def route_question(question: str, phone_ai_approved: bool = False, image_b64: st
         }
 
     if not api_key:
-        # API anahtari yoksa ucretsiz Turkce Wikipedia ozeti + baglam ile kendisi yanitlasin
-        try:
-            topic = re.sub(r"(nedir|kimdir|ne demek|hakkinda bilgi|anlat|\?)", "", q_raw, flags=re.IGNORECASE).strip()
-            if topic:
-                import urllib.parse
-                wiki_url = f"https://tr.wikipedia.org/api/rest_v1/page/summary/{urllib.parse.quote(topic)}"
-                req = urllib.request.Request(wiki_url, headers={"User-Agent": "ANIKOLYE/1.0"})
-                with urllib.request.urlopen(req, timeout=8) as r:
-                    wdata = json.loads(r.read().decode("utf-8"))
-                    if wdata.get("extract"):
-                        short_extract = ". ".join(wdata["extract"].split(". ")[:2]).strip() + "."
-                        return {
-                            "level": 3,
-                            "level_name": "Seviye 3 - Otonom Bilgi AI",
-                            "answer": short_extract,
-                            "source": "Turkce Bilgi Tabani (API Anahtarsiz)",
-                            "needs_permission": False,
-                        }
-        except Exception:
-            pass
-        objs_now = ", ".join(dict.fromkeys(o["label"] for o in LIVE_STATE["latest_objects"]))
+        # API anahtari yoksa sadece bilgi sorularinda ucretsiz Turkce Wikipedia ozetine bak
+        if any(w in q for w in ["nedir", "kimdir", "ne demek", "hakkinda bilgi"]):
+            try:
+                topic = re.sub(r"(nedir|kimdir|ne demek|hakkinda bilgi|anlat|\?)", "", q_raw, flags=re.IGNORECASE).strip()
+                if 2 <= len(topic) <= 60:
+                    wiki_url = f"https://tr.wikipedia.org/api/rest_v1/page/summary/{urllib.parse.quote(topic)}"
+                    req = urllib.request.Request(wiki_url, headers={"User-Agent": "OculusMini/1.0"})
+                    with urllib.request.urlopen(req, timeout=8) as r:
+                        wdata = json.loads(r.read().decode("utf-8"))
+                        if wdata.get("extract"):
+                            short_extract = ". ".join(wdata["extract"].split(". ")[:2]).strip() + "."
+                            return {
+                                "level": 3,
+                                "level_name": "Seviye 3 - Otonom Bilgi AI",
+                                "answer": short_extract,
+                                "source": "Turkce Bilgi Tabani (API Anahtarsiz)",
+                                "needs_permission": False,
+                            }
+            except Exception:
+                pass
+        with STATE_LOCK:
+            objs_now = ", ".join(dict.fromkeys(o["label"] for o in LIVE_STATE["latest_objects"]))
         ctx_msg = f" Su an kamerada {objs_now} goruyorum." if objs_now else ""
         return {
             "level": 3,
@@ -545,7 +602,8 @@ def route_question(question: str, phone_ai_approved: bool = False, image_b64: st
         }
 
     try:
-        ctx = f"Son gorulen nesneler: {[o['label'] for o in LIVE_STATE['latest_objects']]}"
+        with STATE_LOCK:
+            ctx = f"Son gorulen nesneler: {[o['label'] for o in LIVE_STATE['latest_objects']]}"
         ai_ans = call_gemini_multimodal(api_key, q_raw, image_b64, ctx)
         return {
             "level": 3,
@@ -554,11 +612,11 @@ def route_question(question: str, phone_ai_approved: bool = False, image_b64: st
             "source": "Telefon destekli AI (canli goruntu)",
             "needs_permission": False,
         }
-    except Exception as exc:
+    except Exception:
         return {
             "level": 3,
             "level_name": "Seviye 3 - Baglanti Hatasi",
-            "answer": f"Telefon destekli yapay zekaya ulasilamadi ({exc}).",
+            "answer": "Telefon destekli yapay zekaya ulasilamadi. Internet baglantinizi veya API anahtarinizi kontrol edin.",
             "source": "Ag hatasi",
             "needs_permission": False,
         }
@@ -577,45 +635,62 @@ class AnikolyeHandler(SimpleHTTPRequestHandler):
         self.wfile.write(body)
 
     def _read_json(self):
-        length = int(self.headers.get("Content-Length", "0"))
+        raw_len = self.headers.get("Content-Length", "0")
+        try:
+            length = int(raw_len)
+        except ValueError:
+            return None, "Gecersiz Content-Length."
+        if length < 0 or length > MAX_BODY_BYTES:
+            return None, "Istek boyutu izin verilen siniri asiyor."
         if length == 0:
-            return {}
-        return json.loads(self.rfile.read(length).decode("utf-8"))
+            return {}, None
+        try:
+            parsed = json.loads(self.rfile.read(length).decode("utf-8"))
+        except Exception:
+            return None, "Gecersiz JSON verisi."
+        if not isinstance(parsed, dict):
+            return None, "JSON govdesi nesne (object) olmalidir."
+        return parsed, None
 
     def do_GET(self):
         parsed = urlparse(self.path)
         if parsed.path == "/api/status":
             conn = get_db()
-            settings = get_settings_dict(conn)
-            # API key'i maskeli goster
-            has_key = bool(settings.get("gemini_api_key", "").strip())
-            settings_safe = dict(settings)
-            settings_safe["gemini_api_key"] = "********" if has_key else ""
-            settings_safe["has_gemini_key"] = has_key
-            obj_count = conn.execute("SELECT COUNT(*) FROM object_memory").fetchone()[0]
-            ppl_count = conn.execute("SELECT COUNT(*) FROM person_memory").fetchone()[0]
-            conn.close()
+            try:
+                settings = get_settings_dict(conn)
+                has_key = bool(settings.get("gemini_api_key", "").strip())
+                settings_safe = dict(settings)
+                settings_safe["gemini_api_key"] = "********" if has_key else ""
+                settings_safe["has_gemini_key"] = has_key
+                obj_count = conn.execute("SELECT COUNT(*) FROM object_memory").fetchone()[0]
+                ppl_count = conn.execute("SELECT COUNT(*) FROM person_memory").fetchone()[0]
+            finally:
+                conn.close()
+            with STATE_LOCK:
+                live_snap = dict(LIVE_STATE)
             return self._send_json({
-                "live": LIVE_STATE,
+                "live": live_snap,
                 "settings": settings_safe,
                 "counts": {"objects": obj_count, "people": ppl_count},
             })
 
         if parsed.path == "/api/memory":
             conn = get_db()
-            objs = [dict(r) for r in conn.execute("SELECT * FROM object_memory ORDER BY id DESC LIMIT 100").fetchall()]
-            ppl = [
-                {
-                    "id": r["id"],
-                    "name": r["name"],
-                    "relation": r["relation"],
-                    "added_at": r["added_at"],
-                    "has_face": bool(r["embedding_json"]),
-                    "photo_thumb": r["photo_thumb"],
-                }
-                for r in conn.execute("SELECT * FROM person_memory ORDER BY id DESC").fetchall()
-            ]
-            conn.close()
+            try:
+                objs = [dict(r) for r in conn.execute("SELECT * FROM object_memory ORDER BY id DESC LIMIT 100").fetchall()]
+                ppl = [
+                    {
+                        "id": r["id"],
+                        "name": r["name"],
+                        "relation": r["relation"],
+                        "added_at": r["added_at"],
+                        "has_face": bool(r["embedding_json"]),
+                        "photo_thumb": r["photo_thumb"],
+                    }
+                    for r in conn.execute("SELECT * FROM person_memory ORDER BY id DESC").fetchall()
+                ]
+            finally:
+                conn.close()
             return self._send_json({"objects": objs, "people": ppl})
 
         if parsed.path == "/":
@@ -624,10 +699,12 @@ class AnikolyeHandler(SimpleHTTPRequestHandler):
 
     def do_POST(self):
         parsed = urlparse(self.path)
-        data = self._read_json()
+        data, err = self._read_json()
+        if err:
+            return self._send_json({"error": err}, 400)
 
         if parsed.path == "/api/ask":
-            q = data.get("question", "")
+            q = str(data.get("question", ""))
             approved = bool(data.get("phone_ai_approved", False))
             img = data.get("image_b64")
             if not q.strip():
@@ -635,63 +712,73 @@ class AnikolyeHandler(SimpleHTTPRequestHandler):
             return self._send_json(route_question(q, approved, img))
 
         if parsed.path == "/api/scan":
-            # Gercek 3 saniyelik kamera taramasindan gelen nesne ve yuz verileri
             objects = data.get("objects", [])
             face_descriptors = data.get("face_descriptors", [])
             image_thumb = data.get("image_thumb")
             force_save = bool(data.get("force_save", False))
-            source = data.get("source", "otomatik-3sn")
+            source = str(data.get("source", "otomatik-0.5sn"))
+            if not isinstance(objects, list):
+                objects = []
+            if not isinstance(face_descriptors, list):
+                face_descriptors = []
 
             now_dt = datetime.now()
             now_epoch = now_dt.timestamp()
             ts = now_dt.strftime("%Y-%m-%d %H:%M:%S")
-
-            LIVE_STATE["camera_active"] = True
-            LIVE_STATE["last_scan_at"] = now_dt.strftime("%H:%M:%S")
-            LIVE_STATE["latest_objects"] = objects
+            scan_time = now_dt.strftime("%H:%M:%S")
 
             conn = get_db()
-            matched_faces = match_faces(face_descriptors, conn)
-            LIVE_STATE["latest_faces"] = matched_faces
-
-            saved_labels = []
-            for obj in objects:
-                lbl = str(obj.get("label", "")).strip()
-                conf = float(obj.get("confidence", 0.0))
-                if not lbl or conf < 0.45:
-                    continue
-                last_t = LAST_SAVED_AT.get(lbl, 0.0)
-                if force_save or (now_epoch - last_t >= SAVE_COOLDOWN_SEC):
-                    conn.execute(
-                        "INSERT INTO object_memory (label, environment, confidence, captured_at, source, image_thumb) VALUES (?, ?, ?, ?, ?, ?)",
-                        (lbl, "canli kamera", conf, ts, source, image_thumb),
-                    )
-                    LAST_SAVED_AT[lbl] = now_epoch
-                    saved_labels.append(lbl)
-
-            conn.commit()
-            conn.close()
+            try:
+                matched_faces = match_faces(face_descriptors, conn)
+                saved_labels = []
+                with STATE_LOCK:
+                    LIVE_STATE["camera_active"] = True
+                    LIVE_STATE["last_scan_at"] = scan_time
+                    LIVE_STATE["latest_objects"] = objects
+                    LIVE_STATE["latest_faces"] = matched_faces
+                    for obj in objects:
+                        if not isinstance(obj, dict):
+                            continue
+                        lbl = str(obj.get("label", "")).strip()
+                        try:
+                            conf = float(obj.get("confidence", 0.0))
+                        except (TypeError, ValueError):
+                            continue
+                        if not lbl or conf < MIN_OBJECT_CONFIDENCE:
+                            continue
+                        last_t = LAST_SAVED_AT.get(lbl, 0.0)
+                        if force_save or (now_epoch - last_t >= SAVE_COOLDOWN_SEC):
+                            conn.execute(
+                                "INSERT INTO object_memory (label, environment, confidence, captured_at, source, image_thumb) VALUES (?, ?, ?, ?, ?, ?)",
+                                (lbl, "canli kamera", conf, ts, source, image_thumb),
+                            )
+                            LAST_SAVED_AT[lbl] = now_epoch
+                            saved_labels.append(lbl)
+                conn.commit()
+            finally:
+                conn.close()
             return self._send_json({
                 "ok": True,
                 "saved_labels": saved_labels,
                 "faces": matched_faces,
-                "scan_time": LIVE_STATE["last_scan_at"],
+                "scan_time": scan_time,
             })
 
         if parsed.path == "/api/telemetry":
-            if "camera_active" in data:
-                LIVE_STATE["camera_active"] = bool(data["camera_active"])
-            if "camera_source" in data:
-                LIVE_STATE["camera_source"] = str(data["camera_source"])
-            if "battery_percent" in data:
-                LIVE_STATE["battery_percent"] = data["battery_percent"]
-            if "battery_charging" in data:
-                LIVE_STATE["battery_charging"] = data["battery_charging"]
+            with STATE_LOCK:
+                if "camera_active" in data:
+                    LIVE_STATE["camera_active"] = bool(data["camera_active"])
+                if "camera_source" in data:
+                    LIVE_STATE["camera_source"] = str(data["camera_source"])
+                if "battery_percent" in data:
+                    LIVE_STATE["battery_percent"] = data["battery_percent"]
+                if "battery_charging" in data:
+                    LIVE_STATE["battery_charging"] = data["battery_charging"]
             return self._send_json({"ok": True})
 
         if parsed.path == "/api/people":
-            name = data.get("name", "").strip()
-            relation = data.get("relation", "").strip()
+            name = str(data.get("name", "")).strip()
+            relation = str(data.get("relation", "")).strip()
             consent = bool(data.get("consent", False))
             embedding = data.get("embedding")
             photo_thumb = data.get("photo_thumb")
@@ -701,22 +788,29 @@ class AnikolyeHandler(SimpleHTTPRequestHandler):
                 return self._send_json({"error": "Yuz tanima icin once kameradan yuz ornegi alinmalidir."}, 400)
             ts = datetime.now().strftime("%Y-%m-%d %H:%M")
             conn = get_db()
-            conn.execute(
-                "INSERT INTO person_memory (name, relation, consent_given, embedding_json, photo_thumb, added_at) VALUES (?, ?, 1, ?, ?, ?)",
-                (name, relation, json.dumps(embedding), photo_thumb, ts),
-            )
-            conn.commit()
-            conn.close()
+            try:
+                conn.execute(
+                    "INSERT INTO person_memory (name, relation, consent_given, embedding_json, photo_thumb, added_at) VALUES (?, ?, 1, ?, ?, ?)",
+                    (name, relation, json.dumps(embedding), photo_thumb, ts),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+            invalidate_face_cache()
             return self._send_json({"ok": True})
 
         if parsed.path == "/api/settings":
             conn = get_db()
-            for k, v in data.items():
-                if k == "gemini_api_key" and v == "********":
-                    continue
-                conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)", (k, str(v)))
-            conn.commit()
-            conn.close()
+            try:
+                for k, v in data.items():
+                    if k not in ALLOWED_SETTING_KEYS:
+                        continue
+                    if k == "gemini_api_key" and v == "********":
+                        continue
+                    conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)", (k, str(v)))
+                conn.commit()
+            finally:
+                conn.close()
             return self._send_json({"ok": True})
 
         return self._send_json({"error": "Bilinmeyen uc nokta"}, 404)
@@ -726,31 +820,34 @@ class AnikolyeHandler(SimpleHTTPRequestHandler):
         m_obj = re.match(r"^/api/memory/objects/(\d+)$", parsed.path)
         m_ppl = re.match(r"^/api/memory/people/(\d+)$", parsed.path)
         conn = get_db()
-        if m_obj:
-            conn.execute("DELETE FROM object_memory WHERE id = ?", (int(m_obj.group(1)),))
-            conn.commit()
+        try:
+            if m_obj:
+                conn.execute("DELETE FROM object_memory WHERE id = ?", (int(m_obj.group(1)),))
+                conn.commit()
+                return self._send_json({"ok": True})
+            if m_ppl:
+                conn.execute("DELETE FROM person_memory WHERE id = ?", (int(m_ppl.group(1)),))
+                conn.commit()
+                invalidate_face_cache()
+                return self._send_json({"ok": True})
+            if parsed.path == "/api/memory/all":
+                conn.execute("DELETE FROM object_memory")
+                conn.execute("DELETE FROM person_memory")
+                conn.commit()
+                invalidate_face_cache()
+                with STATE_LOCK:
+                    LAST_SAVED_AT.clear()
+                return self._send_json({"ok": True})
+        finally:
             conn.close()
-            return self._send_json({"ok": True})
-        if m_ppl:
-            conn.execute("DELETE FROM person_memory WHERE id = ?", (int(m_ppl.group(1)),))
-            conn.commit()
-            conn.close()
-            return self._send_json({"ok": True})
-        if parsed.path == "/api/memory/all":
-            conn.execute("DELETE FROM object_memory")
-            conn.execute("DELETE FROM person_memory")
-            conn.commit()
-            conn.close()
-            LAST_SAVED_AT.clear()
-            return self._send_json({"ok": True})
-        conn.close()
         return self._send_json({"error": "Bulunamadi"}, 404)
 
 
 def run(port=8765):
     init_db()
-    server = ThreadingHTTPServer(("0.0.0.0", port), AnikolyeHandler)
-    print(f"ANIKOLYE Gercek Zamanli Uygulama calisiyor: http://localhost:{port}")
+    host = os.environ.get("OCULUS_HOST", "127.0.0.1")
+    server = ThreadingHTTPServer((host, port), AnikolyeHandler)
+    print(f"Oculus Mini (ANIKOLYE) Yerel Sunucusu calisiyor: http://{host}:{port}")
     server.serve_forever()
 
 
