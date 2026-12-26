@@ -1,4 +1,4 @@
-// ANIKOLYE Gerçek Zamanlı Kamera, 3 Sn Otomatik Tarama, 128-D Yüz Tanıma & Sesli Sohbet
+// Oculus Mini: Gerçek Zamanlı Kamera, Otomatik Tarama, 128-D Yüz Tanıma & Sesli Sohbet
 
 const TR_LABELS = {
   person: "kişi", bicycle: "bisiklet", car: "araba", motorcycle: "motosiklet",
