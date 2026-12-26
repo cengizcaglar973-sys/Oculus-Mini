@@ -25,15 +25,22 @@ def write_binary_stl(filename: str, triangles: np.ndarray, header_text: str = "A
 
     header = header_text.encode("ascii", errors="ignore")[:80].ljust(80, b"\x00")
     n_tris = len(triangles)
+    stl_dtype = np.dtype([
+        ("normal", "<3f4"),
+        ("v0", "<3f4"),
+        ("v1", "<3f4"),
+        ("v2", "<3f4"),
+        ("attr", "<u2"),
+    ])
+    records = np.zeros(n_tris, dtype=stl_dtype)
+    records["normal"] = normals.astype(np.float32)
+    records["v0"] = v0.astype(np.float32)
+    records["v1"] = v1.astype(np.float32)
+    records["v2"] = v2.astype(np.float32)
     with open(filename, "wb") as f:
         f.write(header)
         f.write(struct.pack("<I", n_tris))
-        for i in range(n_tris):
-            f.write(struct.pack("<3f", *normals[i]))
-            f.write(struct.pack("<3f", *v0[i]))
-            f.write(struct.pack("<3f", *v1[i]))
-            f.write(struct.pack("<3f", *v2[i]))
-            f.write(struct.pack("<H", 0))
+        f.write(records.tobytes())
 
 
 def make_box(xmin, xmax, ymin, ymax, zmin, zmax) -> np.ndarray:
@@ -222,6 +229,33 @@ def make_cylinder(cx, cy, z0, z1, r, n=32) -> np.ndarray:
     return np.array(tris, dtype=np.float32)
 
 
+def make_tube(cx, cy, z0, z1, r_outer, r_inner, n=32) -> np.ndarray:
+    """İçi boş silindir (vida yuvası, kamera/düğme çerçeve halkası vb.)."""
+    tris = []
+    ang = np.linspace(0, 2 * np.pi, n, endpoint=False)
+    for i in range(n):
+        j = (i + 1) % n
+        co0, si0 = np.cos(ang[i]), np.sin(ang[i])
+        co1, si1 = np.cos(ang[j]), np.sin(ang[j])
+        ox0, oy0 = cx + r_outer * co0, cy + r_outer * si0
+        ox1, oy1 = cx + r_outer * co1, cy + r_outer * si1
+        ix0, iy0 = cx + r_inner * co0, cy + r_inner * si0
+        ix1, iy1 = cx + r_inner * co1, cy + r_inner * si1
+        # Dış duvar
+        tris.append([[ox0, oy0, z0], [ox1, oy1, z0], [ox1, oy1, z1]])
+        tris.append([[ox0, oy0, z0], [ox1, oy1, z1], [ox0, oy0, z1]])
+        # İç duvar
+        tris.append([[ix0, iy0, z0], [ix1, iy1, z1], [ix1, iy1, z0]])
+        tris.append([[ix0, iy0, z0], [ix0, iy0, z1], [ix1, iy1, z1]])
+        # Üst halka
+        tris.append([[ox0, oy0, z1], [ox1, oy1, z1], [ix1, iy1, z1]])
+        tris.append([[ox0, oy0, z1], [ix1, iy1, z1], [ix0, iy0, z1]])
+        # Alt halka
+        tris.append([[ox0, oy0, z0], [ix1, iy1, z0], [ox1, oy1, z0]])
+        tris.append([[ox0, oy0, z0], [ix0, iy0, z0], [ix1, iy1, z0]])
+    return np.array(tris, dtype=np.float32)
+
+
 def make_torus_bail(cx, cy, cz, R=5.2, r=1.8, n_u=28, n_v=16) -> np.ndarray:
     """Kolye ipi/zinciri için üst askı halkası."""
     tris = []
@@ -249,30 +283,30 @@ def make_torus_bail(cx, cy, cz, R=5.2, r=1.8, n_u=28, n_v=16) -> np.ndarray:
 
 
 def main():
-    out_dir = "/home/CENGIZ/anikolye/hardware/3d_case/stl"
+    out_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "stl")
     os.makedirs(out_dir, exist_ok=True)
 
-    W, H = 48.0, 66.0
-    R_TOP, R_BOT = 14.0, 16.0
+    W, H = 50.5, 69.0
+    R_TOP, R_BOT = 15.0, 17.0
     WALL = 2.0
-    SPLIT_Z = 9.0
-    TOTAL_D = 17.5
+    SPLIT_Z = 9.4
+    TOTAL_D = 18.2
 
     # 1. Arka Gövde (Pil + ESP32 + Şarj Devresi Yuvaları + Askı Halkası)
     back_shell = make_rounded_shell_ring(
         W, H, R_TOP, R_BOT,
         z0=0.0, z1=SPLIT_Z, wall=WALL,
-        bevel_bot=1.8, bevel_top=0.0,
+        bevel_bot=2.0, bevel_top=0.0,
         solid_bot=True, solid_top=False
     )
     # İç bölme duvarları:
-    # - Sağda Li-Po pil yuvası (36.5 x 26.5 x 6 mm için ayırıcı duvar)
-    bat_divider = make_box(2.5, 4.0, -18.0, 18.5, WALL, 8.2)
+    # - Sağda büyütülmüş Li-Po pil yuvası (~39.5 x 29 x 6.8 mm için ayırıcı duvar)
+    bat_divider = make_box(1.5, 2.9, -19.75, 19.75, WALL, 8.8)
     # - Solda XIAO ESP32-S3 Sense ve Şarj devresi arası ayırıcı
-    esp_divider = make_box(-21.0, 2.5, -2.0, -0.5, WALL, 7.5)
-    # - 4 köşe vida/hizalama direği
+    esp_divider = make_box(-22.0, 1.5, -2.0, -0.5, WALL, 7.8)
+    # - 4 köşe M2 vida yuvası (içi boş tüp: dış Ø 4.6 mm, iç Ø 1.8 mm)
     bosses = [
-        make_cylinder(sx * 16.5, sy * 22.0, WALL, SPLIT_Z, 2.3, n=20)
+        make_tube(sx * 16.5, sy * 22.0, WALL, SPLIT_Z, r_outer=2.3, r_inner=0.9, n=24)
         for sx in (-1, 1) for sy in (-1, 1)
     ]
     # - Üst kolye askı halkası
@@ -281,17 +315,18 @@ def main():
     back_parts = np.concatenate([back_shell, bat_divider, esp_divider, bail] + bosses, axis=0)
     write_binary_stl(os.path.join(out_dir, "anikolye_back_shell.stl"), back_parts, "ANIKOLYE Back Shell")
 
-    # 2. Ön Gövde (Kamera Çerçevesi + Dokunsal Düğme Halkası + Hoparlör Çıkışları)
+    # 2. Ön Gövde (Kamera Çerçevesi + Dokunsal Düğme Halkası)
+    # NOT: Tam boolean delikler (kamera, düğme, hoparlör yarıkları, USB-C) için OpenSCAD (.scad) dışa aktarımı önerilir.
     front_shell = make_rounded_shell_ring(
         W, H, R_TOP, R_BOT,
         z0=SPLIT_Z, z1=TOTAL_D, wall=WALL,
         bevel_bot=0.0, bevel_top=1.8,
         solid_bot=False, solid_top=True
     )
-    # Ön yüzde dekoratif kamera çerçeve halkası (üst merkez y=+14)
-    cam_ring = make_cylinder(0.0, 14.0, TOTAL_D - 0.2, TOTAL_D + 0.9, 7.2, n=36)
-    # Ön yüzde düğme çerçevesi (alt merkez y=-14)
-    btn_ring = make_cylinder(0.0, -14.0, TOTAL_D - 0.2, TOTAL_D + 0.6, 8.0, n=36)
+    # Ön yüzde içi boş kamera çerçeve halkası (üst merkez y=+14, iç Ø 9.5 mm)
+    cam_ring = make_tube(0.0, 14.0, TOTAL_D - 0.2, TOTAL_D + 0.9, r_outer=7.2, r_inner=4.75, n=36)
+    # Ön yüzde içi boş düğme çerçevesi (alt merkez y=-14, iç Ø 13.6 mm)
+    btn_ring = make_tube(0.0, -14.0, TOTAL_D - 0.2, TOTAL_D + 0.6, r_outer=8.0, r_inner=6.8, n=36)
     front_parts = np.concatenate([front_shell, cam_ring, btn_ring], axis=0)
     write_binary_stl(os.path.join(out_dir, "anikolye_front_shell.stl"), front_parts, "ANIKOLYE Front Shell")
 
