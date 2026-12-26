@@ -1,6 +1,6 @@
 {
-  "name": "ANIKOLYE Akıllı Kolye",
-  "short_name": "ANIKOLYE",
+  "name": "Oculus Mini Akıllı Kolye",
+  "short_name": "Oculus Mini",
   "start_url": "./index.html",
   "display": "standalone",
   "background_color": "#0b1220",
