@@ -3,16 +3,16 @@
 
 $fn = 64;
 
-// --- ANA GÖVDE ÖLÇÜLERİ ---
-body_w = 48.0;       // Genişlik
-body_h = 66.0;       // Yükseklik (kolye halkası hariç)
-body_d = 17.5;       // Toplam kalınlık
+// --- ANA GÖVDE ÖLÇÜLERİ (Büyütülmüş pil boşluğu + şık yumuşak profil) ---
+body_w = 50.5;       // Genişlik
+body_h = 69.0;       // Yükseklik (kolye halkası hariç)
+body_d = 18.2;       // Toplam kalınlık
 wall   = 2.0;        // Duvar kalınlığı
-corner_r = 14.0;     // Alt/üst köşe yuvarlatma
-split_z = 9.0;       // Ön/arka kapak birleşim düzlemi
+corner_r = 15.0;     // Yumuşak çakıl taşı köşe yuvarlatma
+split_z = 9.4;       // Ön/arka kapak birleşim düzlemi
 
 // --- BİLEŞEN BÖLME ÖLÇÜLERİ (İç Tolerans Dahil) ---
-bat_w = 26.5;  bat_h = 36.5;  bat_d = 6.0;   // 3.7V Li-Po (örn. 502535 / 602535)
+bat_w = 29.0;  bat_h = 39.5;  bat_d = 6.8;   // Genişletilmiş 3.7V Li-Po pil yuvası (502535 / 602535 / daha kalın hücre)
 esp_w = 18.5;  esp_h = 22.0;  esp_d = 11.5;  // XIAO ESP32-S3 Sense + Kamera
 chg_w = 17.5;  chg_h = 26.0;  chg_d = 4.5;   // Şarj ve koruma devresi (USB-C)
 spk_d = 16.5;  spk_h = 4.0;                  // Mini hoparlör (Ø 16 mm)
@@ -60,12 +60,39 @@ module inner_cavity() {
 
 module front_shell() {
     difference() {
-        intersection() {
-            outer_shell_solid();
-            translate([-50, -50, split_z]) cube([100, 120, 30]);
+        union() {
+            difference() {
+                intersection() {
+                    outer_shell_solid();
+                    translate([-50, -50, split_z]) cube([100, 120, 30]);
+                }
+                inner_cavity();
+            }
+            // Şık kamera dekoratif çerçeve halkası
+            translate([0, 14, body_d - 0.3])
+                difference() {
+                    cylinder(h = 1.1, d1 = cam_d + 6.4, d2 = cam_d + 4.8);
+                    cylinder(h = 1.5, d = cam_d + 0.4);
+                }
+            // M2 vida karşılık yuvaları (4 köşe)
+            for (sx = [-1, 1], sy = [-1, 1]) {
+                translate([sx * 16.5, sy * 21.5, split_z])
+                    cylinder(h = body_d - split_z - wall, d = 4.6);
+            }
+            // Hoparlör iç tutucu halkası (üst omuz)
+            translate([0, 26.5, body_d - wall - spk_h])
+                difference() {
+                    cylinder(h = spk_h, d = spk_d + 2.0);
+                    cylinder(h = spk_h + 0.5, d = spk_d);
+                }
         }
-        // İç boşluk
-        inner_cavity();
+        // Ön kapak M2 vida geçiş delikleri + havşa başı
+        for (sx = [-1, 1], sy = [-1, 1]) {
+            translate([sx * 16.5, sy * 21.5, split_z - 0.5])
+                cylinder(h = body_d - split_z + 1.5, d = 2.2);
+            translate([sx * 16.5, sy * 21.5, body_d - 1.6])
+                cylinder(h = 2.0, d = 4.2);
+        }
         // Kamera lens deliği (üst merkez)
         translate([0, 14, body_d - 3])
             cylinder(h = 6, d = cam_d);
@@ -96,11 +123,18 @@ module back_shell() {
                 }
                 inner_cavity();
             }
-            // Pil koruma bölmesi ayırıcı duvarı (sağ tarafta Li-Po yuvası)
-            translate([3.5, -bat_h/2, wall])
-                cube([1.4, bat_h, 6.2]);
+            // Pil koruma bölmesi ayırıcı duvarı (sağ tarafta büyütülmüş Li-Po yuvası)
+            translate([2.0, -bat_h/2, wall])
+                cube([1.4, bat_h, bat_d]);
             // ESP32 destek çıkıntıları
             translate([-19, 2, wall]) cube([1.5, 22, 3.0]);
+            // Kapak hizalama dudağı (ön/arka birleşiminde kaymayı önler)
+            translate([0, 0, split_z])
+                linear_extrude(height = 1.2)
+                    difference() {
+                        offset(delta = -(wall + 0.15)) rounded_pebble_2d(body_w, body_h, corner_r);
+                        offset(delta = -(wall + 1.15)) rounded_pebble_2d(body_w, body_h, corner_r);
+                    }
             // M2 vida yuvaları (4 köşe)
             for (sx = [-1, 1], sy = [-1, 1]) {
                 translate([sx * 16.5, sy * 21.5, wall])
