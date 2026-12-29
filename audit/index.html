@@ -40,10 +40,10 @@ footer{border-top:1px solid var(--line);margin-top:40px;padding-top:18px;color:v
   </div>
  </header>
  <section class="stats" aria-label="Denetim özeti">
-  <div class="stat"><b>22</b><span>Bulgu / düzeltme kaydı</span></div>
+  <div class="stat"><b>23</b><span>Bulgu / düzeltme kaydı</span></div>
   <div class="stat"><b>6</b><span>Öncelik 1 — bloklayıcı</span></div>
   <div class="stat"><b>14</b><span>Öncelik 2 — yüksek</span></div>
-  <div class="stat"><b>2</b><span>Öncelik 3 — iyileştirme</span></div>
+  <div class="stat"><b>3</b><span>Öncelik 3 — iyileştirme</span></div>
  </section>
  <div class="notice"><b>Önemli sınır:</b> Bu rapor kaynak kodunun statik incelemesidir. Gerçek telefonlarda kamera/Bluetooth denemesi, farklı tarayıcı testleri, fiziksel kolye testi, penetrasyon testi ve erişilebilirlik kullanıcı testi yapılmadı. GitHub Actions'ta son ana dal Android paketi ve Pages işi başarılı; bu, uygulama davranış testlerinin geçtiği anlamına gelmez.</div>
  <div class="section-head"><div><h2>Bulgu dosyası</h2><p>Bir kaydı aç; etkiyi, kanıtı ve düzeltme yolunu gör. Kaynak bağlantıları ana dalda ilgili satıra gider.</p></div></div>
@@ -142,6 +142,10 @@ footer{border-top:1px solid var(--line);margin-top:40px;padding-top:18px;color:v
   <details class="finding" data-level="P3" data-search="manifest pwa icons svg png installability">
    <summary><span class="id">OM-022</span><div><h3>PWA manifest ve iki sürüm arasındaki kaynaklar tutarsız</h3><div class="summary">Mobil manifestte ikon alanı yok; CSS ve JS dosyaları iki yerde kopya tutuluyor.</div></div><span class="sev p3">P3 · İYİLEŞTİRME</span></summary>
    <div class="detail"><p><strong>Kanıt:</strong> <code>mobile_app/static/manifest.json</code> ikon listesi içermiyor. <code>docs</code> ve <code>mobile_app/static</code> altında ayrı HTML, CSS ve JS sürümleri var; tarama metni, APK adresi ve özellikler farklılaşmış.</p><p><strong>Etki:</strong> PWA yükleme görünümü cihazdan cihaza değişebilir. Aynı bug bir istemcide düzeltilip diğerinde kalabilir.</p><div class="fix"><strong>Düzeltme:</strong> Ortak UI/model kodunu tek kaynaktan derle; farklı istemcileri ayrı giriş noktaları yap. Manifestlerde 192/512 ikonları ve tutarlı renk/başlangıç adresi kullan.</div><a class="source" href="https://github.com/cengizcaglar973-sys/Oculus-Mini/blob/main/mobile_app/static/manifest.json" target="_blank" rel="noopener">mobil manifest ↗</a> · <a class="source" href="https://github.com/cengizcaglar973-sys/Oculus-Mini/tree/main/docs" target="_blank" rel="noopener">Pages istemcisi ↗</a> · <a class="source" href="https://github.com/cengizcaglar973-sys/Oculus-Mini/tree/main/mobile_app/static" target="_blank" rel="noopener">mobil istemci ↗</a></div>
+  </details>
+  <details class="finding" data-level="P3" data-search="hardware 3d kasa ölçü boyut README SCAD fiziksel model">
+   <summary><span class="id">OM-023</span><div><h3>3B kasa README ölçüleri ile OpenSCAD modeli birbiriyle uyuşmuyor</h3><div class="summary">Üretim dokümanı 48 × 66 × 17,5 mm; parametrik model 50,5 × 69 × 18,2 mm tanımlıyor.</div></div><span class="sev p3">P3 · İYİLEŞTİRME</span></summary>
+   <div class="detail"><p><strong>Kanıt:</strong> Donanım README'si ana kasayı 48 × 66 × 17,5 mm olarak tarif ediyor. OpenSCAD kaynağındaki <code>body_w</code>, <code>body_h</code> ve <code>body_d</code> değerleri sırasıyla 50,5, 69 ve 18,2 mm. Bu doküman/model farkı 3B baskı, kart yerleşimi ve parça uyumu için yanlış referans oluşturur.</p><div class="fix"><strong>Düzeltme:</strong> Tek ölçü kaynağı belirle. README'deki tabloyu SCAD parametrelerinden üret veya sürüm kontrollü tek bir parametre dosyasına bağla. STL oluşturmadan önce dış ölçüleri otomatik doğrulayan test ekle.</div><a class="source" href="https://github.com/cengizcaglar973-sys/Oculus-Mini/blob/main/hardware/3d_case/README.md#L5" target="_blank" rel="noopener">README · 5 ↗</a> · <a class="source" href="https://github.com/cengizcaglar973-sys/Oculus-Mini/blob/main/hardware/3d_case/anikolye_pendant.scad#L7-L9" target="_blank" rel="noopener">OpenSCAD · 7–9 ↗</a></div>
   </details>
  </div>
  <div class="section-head"><div><h2>Dosya kapsamı</h2><p>Denetimde kaynak olarak açılıp incelenen ana uygulama ve dağıtım dosyaları.</p></div></div>
